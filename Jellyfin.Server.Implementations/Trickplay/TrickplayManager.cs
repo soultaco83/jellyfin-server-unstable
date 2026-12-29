@@ -33,7 +33,7 @@ namespace Jellyfin.Server.Implementations.Trickplay;
 public sealed partial class TrickplayManager : ITrickplayManager, IDisposable
 {
     private const string TrickplayMarkerFileName = ".jellyfin-trickplay";
-    private static readonly AsyncNonKeyedLocker _resourcePool = new(1);
+    private readonly AsyncNonKeyedLocker _resourcePool;
     private static readonly string[] _trickPlayImgExtensions = [".jpg"];
 
     private readonly ILogger<TrickplayManager> _logger;

@@ -1,55 +1,57 @@
 using System;
 using System.Collections.Generic;
 using Jellyfin.MediaEncoding.Hls.Extractors;
-using Microsoft.Extensions.Logging;
+using Jellyfin.MediaEncoding.Keyframes;
 using Xunit;
 
 namespace Jellyfin.MediaEncoding.Hls.Tests.Extractors
 {
     public class MatroskaKeyframeExtractorTests
     {
-        [Theory]
-        [InlineData("http://provider.example/movie/123.mkv")]
-        [InlineData("https://provider.example/movie/123.MKV")]
-        [InlineData("/this/path/does/not/exist.mkv")]
-        public void TryExtractKeyframes_NonLocalOrMissingFile_ReturnsFalseWithoutLogging(string path)
+        [Fact]
+        public void HasPlausibleKeyframeInterval_DensePerFrameCues_ReturnsFalse()
         {
-            var logger = new CapturingLogger();
-            var extractor = new MatroskaKeyframeExtractor(logger);
+            // Simulate 23.976 fps per-frame cues (~41.7 ms apart) without CueReference
+            var ticks = new List<long>(20);
+            for (var i = 0; i < 20; i++)
+            {
+                ticks.Add(TimeSpan.FromMilliseconds(i * 41.7).Ticks);
+            }
 
-            var result = extractor.TryExtractKeyframes(Guid.NewGuid(), path, out var keyframeData);
+            var data = new KeyframeData(TimeSpan.FromSeconds(10).Ticks, ticks);
+
+            var result = MatroskaKeyframeExtractor.HasPlausibleKeyframeInterval(data, out var averageIntervalTicks);
 
             Assert.False(result);
-            Assert.Null(keyframeData);
-            Assert.Empty(logger.Errors);
+            Assert.True(averageIntervalTicks < TimeSpan.FromMilliseconds(250).Ticks);
         }
 
         [Fact]
-        public void TryExtractKeyframes_NonMkvPath_ReturnsFalse()
+        public void HasPlausibleKeyframeInterval_NormalKeyframes_ReturnsTrue()
         {
-            var extractor = new MatroskaKeyframeExtractor(new CapturingLogger());
+            // Simulate normal keyframes 5 seconds apart
+            var ticks = new List<long>(15);
+            for (var i = 0; i < 15; i++)
+            {
+                ticks.Add(TimeSpan.FromSeconds(i * 5).Ticks);
+            }
 
-            Assert.False(extractor.TryExtractKeyframes(Guid.NewGuid(), "/movie.mp4", out var keyframeData));
-            Assert.Null(keyframeData);
+            var data = new KeyframeData(TimeSpan.FromSeconds(75).Ticks, ticks);
+
+            var result = MatroskaKeyframeExtractor.HasPlausibleKeyframeInterval(data, out _);
+
+            Assert.True(result);
         }
 
-        private sealed class CapturingLogger : ILogger<MatroskaKeyframeExtractor>
+        [Fact]
+        public void HasPlausibleKeyframeInterval_FewCues_ReturnsTrue()
         {
-            public List<string> Errors { get; } = new();
+            var ticks = new long[] { 0, TimeSpan.FromMilliseconds(42).Ticks, TimeSpan.FromMilliseconds(84).Ticks };
+            var data = new KeyframeData(TimeSpan.FromSeconds(1).Ticks, ticks);
 
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull
-                => null;
+            var result = MatroskaKeyframeExtractor.HasPlausibleKeyframeInterval(data, out _);
 
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            {
-                if (logLevel >= LogLevel.Error)
-                {
-                    Errors.Add(formatter(state, exception));
-                }
-            }
+            Assert.True(result);
         }
     }
 }

@@ -261,6 +261,7 @@
  - [sfmeijer](https://github.com/sfmeijer)
  - [kris-anderson](https://github.com/kris-anderson)
  - [Starkiller21321](https://github.com/Starkiller21321)
+ - [Amer Hesson](https://github.com/hessonam)
 
 # Emby Contributors
 

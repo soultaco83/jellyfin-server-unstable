@@ -1,6 +1,77 @@
 <h1 align="center">Jellyfin</h1>
 <h3 align="center">The Free Software Media System</h3>
 
+## Currently Installed PRs
+
+The following PRs are automatically merged into this fork:
+
+- [Upstream PR #16585](https://github.com/jellyfin/jellyfin/pull/16585)
+- [Upstream PR #16877](https://github.com/jellyfin/jellyfin/pull/16877)
+- [Upstream PR #17004](https://github.com/jellyfin/jellyfin/pull/17004)
+- [Upstream PR #17012](https://github.com/jellyfin/jellyfin/pull/17012)
+- [Upstream PR #17258](https://github.com/jellyfin/jellyfin/pull/17258)
+- [Upstream PR #18188](https://github.com/jellyfin/jellyfin/pull/18188)
+- [Upstream PR #18357](https://github.com/jellyfin/jellyfin/pull/18357)
+- [Upstream PR #18363](https://github.com/jellyfin/jellyfin/pull/18363)
+- [Upstream PR #18403](https://github.com/jellyfin/jellyfin/pull/18403)
+- [Upstream PR #18407](https://github.com/jellyfin/jellyfin/pull/18407)
+- [Upstream PR #18448](https://github.com/jellyfin/jellyfin/pull/18448)
+- [Upstream PR #18452](https://github.com/jellyfin/jellyfin/pull/18452)
+- [Upstream PR #18504](https://github.com/jellyfin/jellyfin/pull/18504)
+- [Upstream PR #18650](https://github.com/jellyfin/jellyfin/pull/18650)
+- [Upstream PR #18686](https://github.com/jellyfin/jellyfin/pull/18686)
+- [Upstream PR #18701](https://github.com/jellyfin/jellyfin/pull/18701)
+- [Upstream PR #18718](https://github.com/jellyfin/jellyfin/pull/18718)
+- [Upstream PR #18759](https://github.com/jellyfin/jellyfin/pull/18759)
+- [Upstream PR #18952](https://github.com/jellyfin/jellyfin/pull/18952)
+- [Upstream PR #18962](https://github.com/jellyfin/jellyfin/pull/18962)
+- [Upstream PR #17127](https://github.com/jellyfin/jellyfin/pull/17127)
+- [Upstream PR #18972](https://github.com/jellyfin/jellyfin/pull/18972)
+- [Upstream PR #18389](https://github.com/jellyfin/jellyfin/pull/18389)
+- [Upstream PR #18883](https://github.com/jellyfin/jellyfin/pull/18883)
+- [Upstream PR #18820](https://github.com/jellyfin/jellyfin/pull/18820)
+- [Upstream PR #18878](https://github.com/jellyfin/jellyfin/pull/18878)
+- [Upstream PR #18628](https://github.com/jellyfin/jellyfin/pull/18628)
+- [Upstream PR #18800](https://github.com/jellyfin/jellyfin/pull/18800)
+- [Upstream PR #18802](https://github.com/jellyfin/jellyfin/pull/18802)
+- [Upstream PR #18929](https://github.com/jellyfin/jellyfin/pull/18929)
+- [Upstream PR #18742](https://github.com/jellyfin/jellyfin/pull/18742)
+- [Upstream PR #16583](https://github.com/jellyfin/jellyfin/pull/16583)
+- [Upstream PR #17539](https://github.com/jellyfin/jellyfin/pull/17539)
+- [Upstream PR #18884](https://github.com/jellyfin/jellyfin/pull/18884)
+- [Upstream PR #18959](https://github.com/jellyfin/jellyfin/pull/18959)
+- [Upstream PR #17128](https://github.com/jellyfin/jellyfin/pull/17128)
+- [Upstream PR #18358](https://github.com/jellyfin/jellyfin/pull/18358)
+- [Upstream PR #18703](https://github.com/jellyfin/jellyfin/pull/18703)
+- [Upstream PR #18460](https://github.com/jellyfin/jellyfin/pull/18460)
+- [Upstream PR #18198](https://github.com/jellyfin/jellyfin/pull/18198)
+- [Upstream PR #18366](https://github.com/jellyfin/jellyfin/pull/18366)
+- [Upstream PR #18618](https://github.com/jellyfin/jellyfin/pull/18618)
+- [Upstream PR #18771](https://github.com/jellyfin/jellyfin/pull/18771)
+- [Upstream PR #18783](https://github.com/jellyfin/jellyfin/pull/18783)
+- [Upstream PR #18934](https://github.com/jellyfin/jellyfin/pull/18934)
+- [Upstream PR #18945](https://github.com/jellyfin/jellyfin/pull/18945)
+- [Upstream PR #18094](https://github.com/jellyfin/jellyfin/pull/18094)
+- [Upstream PR #17350](https://github.com/jellyfin/jellyfin/pull/17350)
+- [Upstream PR #18290](https://github.com/jellyfin/jellyfin/pull/18290)
+- [Upstream PR #18898](https://github.com/jellyfin/jellyfin/pull/18898)
+- [Upstream PR #17333](https://github.com/jellyfin/jellyfin/pull/17333)
+- [Upstream PR #18885](https://github.com/jellyfin/jellyfin/pull/18885)
+- [Upstream PR #18936](https://github.com/jellyfin/jellyfin/pull/18936)
+- [Upstream PR #18875](https://github.com/jellyfin/jellyfin/pull/18875)
+- [Upstream PR #18440](https://github.com/jellyfin/jellyfin/pull/18440)
+- [Upstream PR #18930](https://github.com/jellyfin/jellyfin/pull/18930)
+
+### Recently Removed PRs (Last 7 Days)
+
+#### ✅ Merged Upstream
+The following PRs were automatically removed as they have been merged into upstream Jellyfin:
+
+- ~~[Upstream PR #18528](https://github.com/jellyfin/jellyfin/pull/18528)~~ (merged on 2026-12-29)
+- ~~[Upstream PR #18555](https://github.com/jellyfin/jellyfin/pull/18555)~~ (merged on 2026-12-29)
+- ~~[Upstream PR #18986](https://github.com/jellyfin/jellyfin/pull/18986)~~ (merged on 2026-12-29)
+
+---
 ---
 
 <p align="center">

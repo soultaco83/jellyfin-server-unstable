@@ -1678,6 +1678,17 @@ public class DynamicHlsController : BaseJellyfinApiController
             ? _encodingOptions.MaxMuxingQueueSize.ToString(CultureInfo.InvariantCulture)
             : "128";
 
+        // fMP4 writes the packet DTS into tfdt (baseMediaDecodeTime), which ISO/IEC 14496-12
+        // defines as unsigned. Codec priming (Opus pre-skip, AAC encoder delay) and B-frames can
+        // make the first DTS negative; ffmpeg then writes it as a huge unsigned value that strict
+        // parsers reject (media3 < 1.12, Firefox < 149), so playback fails with a source error.
+        // make_non_negative shifts every stream by the same offset, so A/V sync and a positive
+        // initial audio delay (#13085) are kept. make_zero would also shift a timeline that starts
+        // mid-file, breaking seek restarts. MPEG-TS has no tfdt and keeps its existing behavior.
+        var avoidNegativeTs = string.Equals(segmentContainer, "mp4", StringComparison.OrdinalIgnoreCase)
+            ? "make_non_negative"
+            : "disabled";
+
         var baseUrlParam = string.Empty;
         if (isEventPlaylist)
         {
@@ -1687,14 +1698,16 @@ public class DynamicHlsController : BaseJellyfinApiController
                 Path.GetFileNameWithoutExtension(outputPath));
         }
 
-        return FormatHlsCommandLineArguments(
-            state.MediaSource.IsInfiniteStream,
+        return string.Format(
+            CultureInfo.InvariantCulture,
+            "{0} {1} -map_metadata -1 -map_chapters -1 -threads {2} {3} {4} {5} -copyts -avoid_negative_ts {6} -max_muxing_queue_size {7} -f hls -max_delay 5000000 -hls_time {8} -hls_segment_type {9} -start_number {10}{11} -hls_segment_filename \"{12}\" {13} -y \"{14}\"",
             inputModifier,
             _encodingHelper.GetInputArgument(state, _encodingOptions, segmentContainer),
             threads,
             mapArgs,
             GetVideoArguments(state, startNumber, isEventPlaylist, segmentContainer),
             GetAudioArguments(state),
+            avoidNegativeTs,
             maxMuxingQueueSize,
             state.SegmentLength.ToString(CultureInfo.InvariantCulture),
             segmentFormat,

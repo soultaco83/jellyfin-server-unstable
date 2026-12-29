@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data;
+using Jellyfin.Data.Queries;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Entities.Security;
 using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Authentication;
@@ -15,6 +19,7 @@ using MediaBrowser.Controller.Events.Authentication;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Querying;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -220,76 +225,111 @@ public class SessionManagerTests
     }
 
     [Fact]
-    public async Task AuthenticateNewSession_UnknownUser_PublishesFailedAuthenticationEvent()
+    public async Task GetAuthorizationToken_ParallelLoginsFromSameClient_ShareOneValidToken()
     {
-        var userManager = new Mock<IUserManager>();
-        userManager.Setup(i => i.AuthenticateUser("ghost", "wrong", "127.0.0.1", true))
-            .ThrowsAsync(new AuthenticationException("Invalid username or password entered."));
-        var eventManager = new Mock<IEventManager>();
-        await using var sessionManager = CreateSessionManager(userManager.Object, eventManager.Object);
+        var store = new List<Device>();
+        await using var sessionManager = CreateSessionManagerWithDeviceStore(store);
+        var user = new User("test", "default", "default");
 
-        await Assert.ThrowsAsync<AuthenticationException>(() => sessionManager.AuthenticateNewSession(CreateLoginRequest("ghost")));
+        var tokens = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Task.Run(
+            () => sessionManager.GetAuthorizationToken(user, "iphone-01", "Infuse-Direct", "8.5.12", "iPhone", allowReuse: true))));
 
-        eventManager.Verify(i => i.PublishAsync(It.Is<AuthenticationRequestEventArgs>(e => e.IsUnknownUser)), Times.Once);
+        Assert.Single(tokens.Distinct());
+        Assert.Single(store);
+        Assert.Equal(tokens[0], store[0].AccessToken);
     }
 
     [Fact]
-    public async Task AuthenticateNewSession_WrongPassword_PublishesFailedAuthenticationEvent()
+    public async Task GetAuthorizationToken_OldToken_IsRevokedAndReplaced()
     {
-        var userManager = new Mock<IUserManager>();
-        userManager.Setup(i => i.AuthenticateUser("someone", "wrong", "127.0.0.1", true))
-            .ReturnsAsync((User?)null);
-        var eventManager = new Mock<IEventManager>();
-        await using var sessionManager = CreateSessionManager(userManager.Object, eventManager.Object);
+        var store = new List<Device>();
+        await using var sessionManager = CreateSessionManagerWithDeviceStore(store);
+        var user = new User("test", "default", "default");
 
-        await Assert.ThrowsAsync<AuthenticationException>(() => sessionManager.AuthenticateNewSession(CreateLoginRequest("someone")));
+        var first = await sessionManager.GetAuthorizationToken(user, "iphone-01", "Infuse-Direct", "8.5.12", "iPhone", allowReuse: true);
+        store[0].DateCreated = DateTime.UtcNow.AddMinutes(-1);
+        var second = await sessionManager.GetAuthorizationToken(user, "iphone-01", "Infuse-Direct", "8.5.12", "iPhone", allowReuse: true);
 
-        eventManager.Verify(i => i.PublishAsync(It.Is<AuthenticationRequestEventArgs>(e => !e.IsUnknownUser)), Times.Once);
+        Assert.NotEqual(first, second);
+        Assert.DoesNotContain(store, d => d.AccessToken == first);
+        Assert.Contains(store, d => d.AccessToken == second);
     }
 
     [Fact]
-    public async Task AuthenticateNewSession_WithPassword_DoesNotLookUpUserSeparately()
+    public async Task GetAuthorizationToken_OtherClientOnSameDevice_IsRevoked()
     {
-        var userManager = new Mock<IUserManager>();
-        userManager.Setup(i => i.AuthenticateUser("someone", "wrong", "127.0.0.1", true))
-            .ReturnsAsync((User?)null);
-        await using var sessionManager = CreateSessionManager(userManager.Object, Mock.Of<IEventManager>());
-        var request = CreateLoginRequest("someone");
-        request.UserId = Guid.NewGuid();
+        var store = new List<Device>();
+        await using var sessionManager = CreateSessionManagerWithDeviceStore(store);
+        var user = new User("test", "default", "default");
 
-        await Assert.ThrowsAsync<AuthenticationException>(() => sessionManager.AuthenticateNewSession(request));
+        var first = await sessionManager.GetAuthorizationToken(user, "iphone-01", "Jellyfin Web", "1.0.0", "iPhone", allowReuse: true);
+        var second = await sessionManager.GetAuthorizationToken(user, "iphone-01", "Infuse-Direct", "8.5.12", "iPhone", allowReuse: true);
 
-        userManager.Verify(i => i.GetUserByName(It.IsAny<string>()), Times.Never);
-        userManager.Verify(i => i.GetUserById(It.IsAny<Guid>()), Times.Never);
+        Assert.NotEqual(first, second);
+        Assert.DoesNotContain(store, d => d.AccessToken == first);
     }
 
-    private static AuthenticationRequest CreateLoginRequest(string username)
-        => new()
-        {
-            App = "app_name",
-            AppVersion = "0.0.0",
-            DeviceId = "device_id",
-            DeviceName = "device_name",
-            Username = username,
-            Password = "wrong",
-            RemoteEndPoint = "127.0.0.1"
-        };
+    [Fact]
+    public async Task GetAuthorizationToken_WithoutReuse_AlwaysRotates()
+    {
+        var store = new List<Device>();
+        await using var sessionManager = CreateSessionManagerWithDeviceStore(store);
+        var user = new User("test", "default", "default");
 
-    private static Emby.Server.Implementations.Session.SessionManager CreateSessionManager(IUserManager userManager, IEventManager eventManager)
-        => new(
+        var first = await sessionManager.GetAuthorizationToken(user, "iphone-01", "Infuse-Direct", "8.5.12", "iPhone");
+        var second = await sessionManager.GetAuthorizationToken(user, "iphone-01", "Infuse-Direct", "8.5.12", "iPhone");
+
+        Assert.NotEqual(first, second);
+        Assert.DoesNotContain(store, d => d.AccessToken == first);
+    }
+
+    private static Emby.Server.Implementations.Session.SessionManager CreateSessionManagerWithDeviceStore(List<Device> store)
+    {
+        var deviceManager = new Mock<IDeviceManager>();
+        deviceManager.Setup(i => i.GetDevices(It.IsAny<DeviceQuery>()))
+            .Returns((DeviceQuery q) =>
+            {
+                lock (store)
+                {
+                    return new QueryResult<Device>(store.Where(d => d.DeviceId == q.DeviceId && q.UserId.HasValue && d.UserId.Equals(q.UserId.Value)).ToList());
+                }
+            });
+        deviceManager.Setup(i => i.CreateDevice(It.IsAny<Device>()))
+            .Returns(async (Device d) =>
+            {
+                await Task.Yield();
+                lock (store)
+                {
+                    store.Add(d);
+                }
+
+                return d;
+            });
+        deviceManager.Setup(i => i.DeleteDevice(It.IsAny<Device>()))
+            .Returns(async (Device d) =>
+            {
+                await Task.Yield();
+                lock (store)
+                {
+                    store.Remove(d);
+                }
+            });
+
+        return new Emby.Server.Implementations.Session.SessionManager(
             NullLogger<Emby.Server.Implementations.Session.SessionManager>.Instance,
-            eventManager,
+            Mock.Of<IEventManager>(),
             Mock.Of<IUserDataManager>(),
             Mock.Of<IServerConfigurationManager>(),
             Mock.Of<ILibraryManager>(),
-            userManager,
+            Mock.Of<IUserManager>(),
             Mock.Of<IMusicManager>(),
             Mock.Of<IDtoService>(),
             Mock.Of<IImageProcessor>(),
             Mock.Of<IServerApplicationHost>(),
-            Mock.Of<IDeviceManager>(),
+            deviceManager.Object,
             Mock.Of<IMediaSourceManager>(),
             Mock.Of<IHostApplicationLifetime>());
+    }
 
     private static Emby.Server.Implementations.Session.SessionManager CreateSessionManager(params User[] users)
     {

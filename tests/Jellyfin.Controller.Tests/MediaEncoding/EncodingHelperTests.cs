@@ -1023,19 +1023,21 @@ public class EncodingHelperTests
     }
 
     [Theory]
-    [InlineData(2160, 3840, 0)]
-    [InlineData(3840, 2160, 90)]
-    public void EnforceResolutionLimit_PortraitVideoWithMaxWidthOnly_SetsMaxHeight(int width, int height, int rotation)
+    // same aspect ratio: fixed size passthrough, the overlay scales it
+    [InlineData(1920, 1080, 1920, 1080, "scale=1920:1080:fast_bilinear")]
+    // 4K canvas gets capped at 1080 before upload
+    [InlineData(3840, 2160, 3840, 2160, "scale=1920:1080:fast_bilinear")]
+    // wider video: extend the sides
+    [InlineData(1920, 800, 1920, 1080, "scale=1920:1080:fast_bilinear,pad=2592:1080:(ow-iw)/2:0:black@0")]
+    // narrower video: cut the sides
+    [InlineData(1440, 1080, 1920, 1080, "scale=1920:1080:fast_bilinear,crop=1440:1080")]
+    // unknown subtitle size: same filters as without the option
+    [InlineData(1920, 800, null, null, @"scale,scale=-1:800:fast_bilinear,crop,pad=max(1920\,iw):max(800\,ih):(ow-iw)/2:(oh-ih)/2:black@0,crop=1920:800")]
+    public void GetGraphicalSubHwScalePreProcessFilters_MatchesAspectWithoutScaling(int videoW, int videoH, int? subW, int? subH, string expected)
     {
-        var state = BuildState(subtitle: null, deliveryMethod: null);
-        state.VideoStream.Width = width;
-        state.VideoStream.Height = height;
-        state.VideoStream.Rotation = rotation;
-        state.BaseRequest.MaxWidth = 1920;
+        var filters = EncodingHelper.GetGraphicalSubHwScalePreProcessFilters(videoW, videoH, subW, subH, null, null, null, 1080);
 
-        CreateHelper().EnforceResolutionLimit(state);
-
-        Assert.Equal(1920, state.BaseRequest.MaxHeight);
+        Assert.Equal(expected, filters);
     }
 
     private static EncodingJobInfo BuildAudioState(string audioCodec, int requestedSampleRate, string? outputContainer = null)

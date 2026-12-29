@@ -22,6 +22,7 @@ public class TranscodingSegmentCleaner : IDisposable
     private readonly IFileSystem _fileSystem;
     private readonly IMediaEncoder _mediaEncoder;
     private Timer? _timer;
+    private volatile bool _isStopped;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TranscodingSegmentCleaner"/> class.
@@ -46,6 +47,7 @@ public class TranscodingSegmentCleaner : IDisposable
     /// </summary>
     public void Start()
     {
+        _isStopped = false;
         _timer = new Timer(TimerCallback, null, 20000, 20000);
     }
 
@@ -54,6 +56,7 @@ public class TranscodingSegmentCleaner : IDisposable
     /// </summary>
     public void Stop()
     {
+        _isStopped = true;
         DisposeTimer();
     }
 
@@ -67,6 +70,50 @@ public class TranscodingSegmentCleaner : IDisposable
     }
 
     /// <summary>
+    /// Deletes served segments older than the configured keep window relative to the most recently downloaded segment.
+    /// </summary>
+    /// <param name="delayMs">Delay before deleting segment files, in milliseconds.</param>
+    /// <param name="delayAsync">Optional delay delegate for testing.</param>
+    /// <returns>A <see cref="Task"/> representing the asynchronous cleanup operation.</returns>
+    internal async Task CleanSegmentsAsync(int delayMs, Func<int, Task>? delayAsync = null)
+    {
+        if (_isStopped || _job.HasExited)
+        {
+            return;
+        }
+
+        var options = GetOptions();
+        var enableSegmentDeletion = options.EnableSegmentDeletion;
+        var segmentKeepSeconds = Math.Max(options.SegmentKeepSeconds, 20);
+
+        if (enableSegmentDeletion)
+        {
+            if (delayMs > 0)
+            {
+                await (delayAsync is not null ? delayAsync(delayMs) : Task.Delay(delayMs)).ConfigureAwait(false);
+
+                if (_isStopped || _job.HasExited)
+                {
+                    return;
+                }
+            }
+
+            var downloadPositionTicks = _job.LastDownloadedPositionTicks ?? _job.DownloadPositionTicks ?? 0;
+            var downloadPositionSeconds = Convert.ToInt64(TimeSpan.FromTicks(downloadPositionTicks).TotalSeconds);
+
+            if (downloadPositionSeconds > 0 && segmentKeepSeconds > 0 && downloadPositionSeconds > segmentKeepSeconds)
+            {
+                var idxMaxToDelete = _job.GetHighestServedSegmentIndexEndingAtOrBefore(downloadPositionTicks - TimeSpan.FromSeconds(segmentKeepSeconds).Ticks);
+
+                if (idxMaxToDelete > 0)
+                {
+                    await DeleteSegmentFiles(_job, 0, idxMaxToDelete.Value, 0).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Dispose cleaner.
     /// </summary>
     /// <param name="disposing">Disposing.</param>
@@ -74,6 +121,7 @@ public class TranscodingSegmentCleaner : IDisposable
     {
         if (disposing)
         {
+            _isStopped = true;
             DisposeTimer();
         }
     }
@@ -91,71 +139,7 @@ public class TranscodingSegmentCleaner : IDisposable
             return;
         }
 
-        var options = GetOptions();
-        var enableSegmentDeletion = options.EnableSegmentDeletion;
-        var segmentKeepSeconds = Math.Max(options.SegmentKeepSeconds, 20);
-
-        if (enableSegmentDeletion)
-        {
-            var downloadPositionTicks = _job.DownloadPositionTicks ?? 0;
-            var downloadPositionSeconds = Convert.ToInt64(TimeSpan.FromTicks(downloadPositionTicks).TotalSeconds);
-
-            // For live streams the client never reports a ticks-based position.
-            // Derive the current position from the highest segment index on disk instead.
-            if (downloadPositionSeconds == 0 && _segmentLength > 0)
-            {
-                downloadPositionSeconds = GetLiveSegmentPositionSeconds(_job);
-            }
-
-            _logger.LogDebug(
-                "Segment cleaner tick: downloadPositionSeconds={DownloadPositionSeconds}, segmentKeepSeconds={SegmentKeepSeconds}, segmentLength={SegmentLength}",
-                downloadPositionSeconds,
-                segmentKeepSeconds,
-                _segmentLength);
-
-            if (downloadPositionSeconds > 0 && segmentKeepSeconds > 0 && downloadPositionSeconds > segmentKeepSeconds)
-            {
-                var idxMaxToDelete = _job.GetHighestServedSegmentIndexEndingAtOrBefore(downloadPositionTicks - TimeSpan.FromSeconds(segmentKeepSeconds).Ticks);
-
-                if (idxMaxToDelete > 0)
-                {
-                    await DeleteSegmentFiles(_job, 0, idxMaxToDelete.Value, 1500).ConfigureAwait(false);
-                }
-            }
-        }
-        else
-        {
-            _logger.LogDebug("Segment cleaner tick: EnableSegmentDeletion=false, skipping");
-        }
-    }
-
-    private long GetLiveSegmentPositionSeconds(TranscodingJob job)
-    {
-        var path = job.Path;
-        if (string.IsNullOrEmpty(path))
-        {
-            return 0;
-        }
-
-        var directory = Path.GetDirectoryName(path);
-        if (string.IsNullOrEmpty(directory))
-        {
-            return 0;
-        }
-
-        var name = Path.GetFileNameWithoutExtension(path);
-        long maxIdx = -1;
-
-        foreach (var file in _fileSystem.GetFilePaths(directory))
-        {
-            var stem = Path.GetFileNameWithoutExtension(file);
-            if (long.TryParse(stem.Replace(name, string.Empty, StringComparison.Ordinal), out var idx) && idx > maxIdx)
-            {
-                maxIdx = idx;
-            }
-        }
-
-        return maxIdx < 0 ? 0 : (maxIdx + 1) * _segmentLength;
+        await CleanSegmentsAsync(1500).ConfigureAwait(false);
     }
 
     private async Task DeleteSegmentFiles(TranscodingJob job, long idxMin, long idxMax, int delayMs)
@@ -164,7 +148,15 @@ public class TranscodingSegmentCleaner : IDisposable
 
         _logger.LogDebug("Deleting segment file(s) index {Min} to {Max} from {Path}", idxMin, idxMax, path);
 
-        await Task.Delay(delayMs).ConfigureAwait(false);
+        if (delayMs > 0)
+        {
+            await Task.Delay(delayMs).ConfigureAwait(false);
+        }
+
+        if (_isStopped || job.HasExited)
+        {
+            return;
+        }
 
         try
         {

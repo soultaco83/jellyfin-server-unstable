@@ -1,0 +1,70 @@
+diff --git a/Jellyfin.Api/Helpers/RequestHelpers.cs b/Jellyfin.Api/Helpers/RequestHelpers.cs
+index 2f0b35854e..286422455e 100644
+--- a/Jellyfin.Api/Helpers/RequestHelpers.cs
++++ b/Jellyfin.Api/Helpers/RequestHelpers.cs
+@@ -101,7 +101,7 @@ public static class RequestHelpers
+             return false;
+         }
+ 
+-        return isAdministrator;
++        return true;
+     }
+ 
+     /// <summary>
+diff --git a/MediaBrowser.Model/Users/UserPolicy.cs b/MediaBrowser.Model/Users/UserPolicy.cs
+index 24e4bca764..cb17e15bba 100644
+--- a/MediaBrowser.Model/Users/UserPolicy.cs
++++ b/MediaBrowser.Model/Users/UserPolicy.cs
+@@ -115,8 +115,9 @@ namespace MediaBrowser.Model.Users
+ 
+         public string[] AllowedTags { get; set; }
+ 
++        // Clients still use this to decide whether users can edit their own profile.
+         [Obsolete("Deprecated Feature")]
+-        public bool EnableUserPreferenceAccess { get; set; }
++        public bool EnableUserPreferenceAccess { get; set; } = true;
+ 
+         public AccessSchedule[] AccessSchedules { get; set; }
+ 
+diff --git a/tests/Jellyfin.Api.Tests/Helpers/RequestHelpersTests.cs b/tests/Jellyfin.Api.Tests/Helpers/RequestHelpersTests.cs
+index 2851b08e6c..2dc059e360 100644
+--- a/tests/Jellyfin.Api.Tests/Helpers/RequestHelpersTests.cs
++++ b/tests/Jellyfin.Api.Tests/Helpers/RequestHelpersTests.cs
+@@ -5,6 +5,7 @@ using System.Security.Claims;
+ using Jellyfin.Api.Constants;
+ using Jellyfin.Api.Helpers;
+ using Jellyfin.Data.Enums;
++using Jellyfin.Database.Implementations.Entities;
+ using Jellyfin.Database.Implementations.Enums;
+ using MediaBrowser.Controller.Net;
+ using Xunit;
+@@ -96,6 +97,29 @@ namespace Jellyfin.Api.Tests.Helpers
+             Assert.Throws<SecurityException>(() => RequestHelpers.GetUserId(principal, requestUserId));
+         }
+ 
++        [Theory]
++        [InlineData(UserRoles.User, true, true)]
++        [InlineData(UserRoles.User, false, false)]
++        [InlineData(UserRoles.Administrator, true, true)]
++        [InlineData(UserRoles.Administrator, false, true)]
++        public static void AssertCanUpdateUser_RoleAndAccount_ReturnsExpected(string role, bool isOwnAccount, bool expected)
++        {
++            var user = new User("user", "authProvider", "resetProvider");
++            var authUserId = isOwnAccount ? user.Id : Guid.NewGuid();
++
++            var claims = new[]
++            {
++                new Claim(InternalClaimTypes.UserId, authUserId.ToString("N", CultureInfo.InvariantCulture)),
++                new Claim(InternalClaimTypes.IsApiKey, bool.FalseString),
++                new Claim(ClaimTypes.Role, role)
++            };
++
++            var identity = new ClaimsIdentity(claims, string.Empty);
++            var principal = new ClaimsPrincipal(identity);
++
++            Assert.Equal(expected, RequestHelpers.AssertCanUpdateUser(principal, user));
++        }
++
+         public static TheoryData<IReadOnlyList<ItemSortBy>, IReadOnlyList<SortOrder>, (ItemSortBy, SortOrder)[]> GetOrderBy_Success_TestData()
+         {
+             var data = new TheoryData<IReadOnlyList<ItemSortBy>, IReadOnlyList<SortOrder>, (ItemSortBy, SortOrder)[]>();

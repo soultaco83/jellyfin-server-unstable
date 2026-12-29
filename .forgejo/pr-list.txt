@@ -1,0 +1,76 @@
+# PR list for jellyfin-server-unstable
+# Three formats supported:
+#   12345              = GitHub upstream PR (fetched from github.com/jellyfin/jellyfin)
+#   local:branch/name  = Local Forgejo branch (fetched by branch name from this repo)
+#   pr:N               = Local Forgejo PR by number (fetched via refs/pull/N/head)
+#
+# Entries are applied in the ORDER LISTED — you can interleave local:/pr: entries
+# between upstream PRs to apply fixes at the right point in the stack.
+# local: and pr: entries are NEVER auto-removed — manage them manually.
+16585
+16877
+17004
+17012
+17258
+18188
+18357
+18363
+18403
+18407
+18448
+18452
+18504
+18528
+18650
+18686
+18701
+18718
+18759
+# --- Trickplay ---
+18952
+18555
+18962
+# --- HLS / transcoding ---
+17127
+18972
+18389
+18883
+18820
+18878
+18628
+18800
+18802
+18929
+18742
+# --- Subtitles ---
+16583
+17539
+18884
+18959
+# --- Live TV ---
+17128
+18358
+18703
+18460
+# --- Sessions / user data ---
+18198
+18366
+18618
+18771
+18783
+18934
+18945
+# --- SyncPlay ---
+18094
+17350
+# --- Security / stability ---
+18290
+18570
+18986
+18898
+17333
+18885
+18936
+18875
+18440
+18930

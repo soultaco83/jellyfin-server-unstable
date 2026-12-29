@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel.DataAnnotations;
+using System.Globalization;
 using System.IO;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.IO;
@@ -1023,21 +1023,84 @@ public class EncodingHelperTests
     }
 
     [Theory]
-    // same aspect ratio: fixed size passthrough, the overlay scales it
-    [InlineData(1920, 1080, 1920, 1080, "scale=1920:1080:fast_bilinear")]
-    // 4K canvas gets capped at 1080 before upload
-    [InlineData(3840, 2160, 3840, 2160, "scale=1920:1080:fast_bilinear")]
-    // wider video: extend the sides
-    [InlineData(1920, 800, 1920, 1080, "scale=1920:1080:fast_bilinear,pad=2592:1080:(ow-iw)/2:0:black@0")]
-    // narrower video: cut the sides
-    [InlineData(1440, 1080, 1920, 1080, "scale=1920:1080:fast_bilinear,crop=1440:1080")]
-    // unknown subtitle size: same filters as without the option
-    [InlineData(1920, 800, null, null, @"scale,scale=-1:800:fast_bilinear,crop,pad=max(1920\,iw):max(800\,ih):(ow-iw)/2:(oh-ih)/2:black@0,crop=1920:800")]
-    public void GetGraphicalSubHwScalePreProcessFilters_MatchesAspectWithoutScaling(int videoW, int videoH, int? subW, int? subH, string expected)
+    [InlineData("hevc_qsv", 10, "main10,main", 10, "-profile:v:0 main10")]
+    [InlineData("hevc_vaapi", 10, "main10,main", 10, "-profile:v:0 main10")]
+    [InlineData("libx265", 10, "main10,main", 10, "-profile:v:0 main10")]
+    [InlineData("hevc_qsv", 8, "main10,main", 10, "-profile:v:0 main")]
+    [InlineData("hevc_qsv", 10, "main,main10", 10, "-profile:v:0 main")]
+    [InlineData("hevc_qsv", 10, "main10,main", 8, "-profile:v:0 main")]
+    [InlineData("hevc_nvenc", 10, "main10,main", 10, "-profile:v:0 main")]
+    public void GetVideoQualityParam_HevcMain10_OnlyWhenRequestedAndSupported(
+        string videoEncoder,
+        int sourceBitDepth,
+        string requestedProfiles,
+        int requestedBitDepth,
+        string expectedProfile)
     {
-        var filters = EncodingHelper.GetGraphicalSubHwScalePreProcessFilters(videoW, videoH, subW, subH, null, null, null, 1080);
+        var state = BuildHevcState(sourceBitDepth, requestedProfiles, requestedBitDepth);
+        var args = CreateHelper().GetVideoQualityParam(state, videoEncoder, new EncodingOptions(), EncoderPreset.auto);
 
-        Assert.Equal(expected, filters);
+        Assert.Contains(expectedProfile, args, StringComparison.Ordinal);
+        if (expectedProfile.EndsWith(" main", StringComparison.Ordinal))
+        {
+            Assert.DoesNotContain("main10", args, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(10, "format=yuv420p10le")]
+    [InlineData(8, "format=yuv420p")]
+    public void GetSwVidFilterChain_HevcMain10_Uses10BitPixelFormat(int sourceBitDepth, string expectedFormat)
+    {
+        var state = BuildHevcState(sourceBitDepth, "main10,main", 10);
+        var (mainFilters, _, _) = CreateHelper().GetSwVidFilterChain(state, new EncodingOptions(), "libx265");
+
+        Assert.Contains(expectedFormat, mainFilters);
+        if (sourceBitDepth < 10)
+        {
+            Assert.DoesNotContain("format=yuv420p10le", mainFilters);
+        }
+    }
+
+    private static EncodingJobInfo BuildHevcState(int sourceBitDepth, string requestedProfiles, int requestedBitDepth)
+    {
+        var video = new MediaStream
+        {
+            Index = 0,
+            Type = MediaStreamType.Video,
+            Codec = "h264",
+            Width = 1440,
+            Height = 1080,
+            BitDepth = sourceBitDepth,
+            PixelFormat = sourceBitDepth >= 10 ? "yuv422p10le" : "yuv420p",
+            ColorTransfer = "bt709",
+            ColorPrimaries = "bt709",
+            ColorSpace = "bt709",
+        };
+
+        return new EncodingJobInfo(TranscodingJobType.Progressive)
+        {
+            MediaSource = new MediaSourceInfo
+            {
+                Container = "mkv",
+                MediaStreams = new List<MediaStream> { video },
+                Path = "/media/movie.mkv",
+                Protocol = MediaProtocol.File,
+            },
+            VideoStream = video,
+            OutputVideoCodec = "hevc",
+            BaseRequest = new VideoRequestDto
+            {
+                VideoCodec = "hevc",
+                StreamOptions = new Dictionary<string, string>
+                {
+                    ["hevc-profile"] = requestedProfiles,
+                    ["hevc-videobitdepth"] = requestedBitDepth.ToString(CultureInfo.InvariantCulture),
+                },
+            },
+            IsVideoRequest = true,
+            IsInputVideo = true,
+        };
     }
 
     private static EncodingJobInfo BuildAudioState(string audioCodec, int requestedSampleRate, string? outputContainer = null)

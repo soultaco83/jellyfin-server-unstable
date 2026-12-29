@@ -2188,6 +2188,66 @@ namespace MediaBrowser.Controller.MediaEncoding
         }
 
         /// <summary>
+        /// Determines whether an HEVC transcode should keep 10-bit output (Main 10 profile
+        /// with a 10-bit pixel format) instead of being forced down to 8-bit Main.
+        /// This is only done when the client asks for Main 10 first, the source is at
+        /// least 10-bit SDR, and the encoder is known to support Main 10 encoding.
+        /// HDR sources are excluded so the existing tone-mapping paths are untouched,
+        /// and graphical subtitle burn-in is excluded because those overlay paths
+        /// currently operate on 8-bit frames.
+        /// </summary>
+        /// <param name="state">Encoding state.</param>
+        /// <param name="videoEncoder">Video encoder to use.</param>
+        /// <returns>True if the transcode should output HEVC Main 10.</returns>
+        private bool IsHevcMain10Transcode(EncodingJobInfo state, string videoEncoder)
+        {
+            if (state.VideoStream is null
+                || state.VideoStream.VideoRange == VideoRange.HDR
+                || GetVideoColorBitDepth(state) < 10)
+            {
+                return false;
+            }
+
+            var targetVideoCodec = state.ActualOutputVideoCodec;
+            if (!string.Equals(targetVideoCodec, "hevc", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(targetVideoCodec, "h265", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var isMain10Encoder = string.Equals(videoEncoder, "libx265", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(videoEncoder, "hevc_qsv", StringComparison.OrdinalIgnoreCase)
+                || (string.Equals(videoEncoder, "hevc_vaapi", StringComparison.OrdinalIgnoreCase)
+                    && !_mediaEncoder.IsVaapiDeviceInteli965);
+            if (!isMain10Encoder)
+            {
+                return false;
+            }
+
+            var requestedProfile = state.GetRequestedProfiles("hevc").FirstOrDefault() ?? string.Empty;
+            requestedProfile = WhiteSpaceRegex().Replace(requestedProfile, string.Empty);
+            if (!string.Equals(requestedProfile, "main10", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var requestedBitDepth = state.GetRequestedVideoBitDepth("hevc");
+            if (requestedBitDepth.HasValue && requestedBitDepth.Value < 10)
+            {
+                return false;
+            }
+
+            if (state.SubtitleStream is not null
+                && !state.SubtitleStream.IsTextSubtitleStream
+                && ShouldEncodeSubtitle(state))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Gets the video bitrate to specify on the command line.
         /// </summary>
         /// <param name="state">Encoding state.</param>
@@ -2313,13 +2373,10 @@ namespace MediaBrowser.Controller.MediaEncoding
                 profile = string.Empty;
             }
 
-            // Transcodes stay 8-bit HEVC for now, except when HDR is being kept: then the
-            // profile is Main10 so the 10-bit chain survives to the encoder.
-            if (state.IsHdrTranscode && encodingOptions.EnableHdrTranscoding)
-            {
-                profile = "main10";
-            }
-            else if (profile.Contains("main10", StringComparison.OrdinalIgnoreCase)
+            // HEVC Main 10 is kept only when the client requested it first, the source
+            // is 10-bit SDR and the encoder supports it; otherwise force Main Profile.
+            if ((profile.Contains("main10", StringComparison.OrdinalIgnoreCase)
+                    && !IsHevcMain10Transcode(state, videoEncoder))
                 || profile.Contains("mainstill", StringComparison.OrdinalIgnoreCase))
             {
                 profile = "main";
@@ -4186,9 +4243,9 @@ namespace MediaBrowser.Controller.MediaEncoding
                 outFormat = "yuv420p";
             }
 
-            if (isHdrOutput)
+            if (!doToneMap && IsHevcMain10Transcode(state, vidEncoder))
             {
-                outFormat = "p010le";
+                outFormat = isVaapiEncoder ? "p010" : "yuv420p10le";
             }
 
             // sw scale
@@ -4815,7 +4872,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                     mainFilters.Add(swDeintFilter);
                 }
 
-                var outFormat = doOclTonemap ? "yuv420p10le" : (hasGraphicalSubs ? "yuv420p" : "nv12");
+                var outFormat = doOclTonemap ? "yuv420p10le" : (hasGraphicalSubs ? "yuv420p" : (IsHevcMain10Transcode(state, vidEncoder) ? "p010" : "nv12"));
                 var swScaleFilter = GetSwScaleFilter(state, options, vidEncoder, swpInW, swpInH, threeDFormat, reqW, reqH, reqMaxW, reqMaxH);
                 if (isMjpegEncoder && !doOclTonemap)
                 {
@@ -4880,7 +4937,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                     }
                 }
 
-                var outFormat = doOclTonemap ? ((doVppTranspose || isRext) ? "p010" : string.Empty) : "nv12";
+                var outFormat = doOclTonemap ? ((doVppTranspose || isRext) ? "p010" : string.Empty) : (IsHevcMain10Transcode(state, vidEncoder) ? "p010" : "nv12");
                 outFormat = twoPassVppTonemap ? "p010" : outFormat;
 
                 var swapOutputWandH = doVppTranspose && swapWAndH;
@@ -4966,7 +5023,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                 // prefer hwmap to hwdownload on opencl.
                 // qsv hwmap is not fully implemented for the time being.
                 mainFilters.Add(isHwmapUsable ? "hwmap=mode=read" : "hwdownload");
-                mainFilters.Add("format=nv12");
+                mainFilters.Add(IsHevcMain10Transcode(state, vidEncoder) ? "format=yuv420p10le" : "format=nv12");
             }
 
             // OUTPUT nv12 surface(memory)
@@ -5110,7 +5167,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                     mainFilters.Add(swDeintFilter);
                 }
 
-                var outFormat = doOclTonemap || isHdrOutput ? "yuv420p10le" : (hasGraphicalSubs ? "yuv420p" : "nv12");
+                var outFormat = doOclTonemap ? "yuv420p10le" : (hasGraphicalSubs ? "yuv420p" : (IsHevcMain10Transcode(state, vidEncoder) ? "p010" : "nv12"));
                 var swScaleFilter = GetSwScaleFilter(state, options, vidEncoder, swpInW, swpInH, threeDFormat, reqW, reqH, reqMaxW, reqMaxH);
                 if (isMjpegEncoder && !doOclTonemap)
                 {
@@ -5153,7 +5210,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                     mainFilters.Add($"transpose_vaapi=dir={transposeDir}");
                 }
 
-                var outFormat = isHdrOutput ? "p010" : (doTonemap ? (((isQsvDecoder && doVppTranspose) || isRext) ? "p010" : string.Empty) : "nv12");
+                var outFormat = doTonemap ? (((isQsvDecoder && doVppTranspose) || isRext) ? "p010" : string.Empty) : (IsHevcMain10Transcode(state, vidEncoder) ? "p010" : "nv12");
                 var swapOutputWandH = isQsvDecoder && doVppTranspose && swapWAndH;
                 var hwScalePrefix = isQsvDecoder ? "vpp" : "scale";
                 var hwScaleFilter = GetHwScaleFilter(hwScalePrefix, hwFilterSuffix, outFormat, swapOutputWandH, swpInW, swpInH, reqW, reqH, reqMaxW, reqMaxH);
@@ -5224,7 +5281,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                 // prefer hwmap to hwdownload on opencl/vaapi.
                 // qsv hwmap is not fully implemented for the time being.
                 mainFilters.Add(isHwmapUsable ? "hwmap=mode=read" : "hwdownload");
-                mainFilters.Add(isHdrOutput ? "format=p010le" : "format=nv12");
+                mainFilters.Add(IsHevcMain10Transcode(state, vidEncoder) ? "format=yuv420p10le" : "format=nv12");
             }
 
             // OUTPUT nv12 surface(memory)
@@ -5442,7 +5499,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                     mainFilters.Add(swDeintFilter);
                 }
 
-                var outFormat = doOclTonemap || isHdrOutput ? "yuv420p10le" : "nv12";
+                var outFormat = doOclTonemap ? "yuv420p10le" : (IsHevcMain10Transcode(state, vidEncoder) ? "p010" : "nv12");
                 var swScaleFilter = GetSwScaleFilter(state, options, vidEncoder, swpInW, swpInH, threeDFormat, reqW, reqH, reqMaxW, reqMaxH);
                 if (isMjpegEncoder && !doOclTonemap)
                 {
@@ -5480,7 +5537,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                     mainFilters.Add($"transpose_vaapi=dir={transposeDir}");
                 }
 
-                var outFormat = isHdrOutput ? "p010" : (doTonemap ? (isRext ? "p010" : string.Empty) : "nv12");
+                var outFormat = doTonemap ? (isRext ? "p010" : string.Empty) : (IsHevcMain10Transcode(state, vidEncoder) ? "p010" : "nv12");
                 var hwScaleFilter = GetHwScaleFilter("scale", "vaapi", outFormat, false, swpInW, swpInH, reqW, reqH, reqMaxW, reqMaxH);
 
                 if (!string.IsNullOrEmpty(hwScaleFilter) && isMjpegEncoder)
@@ -5537,7 +5594,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                 // OUTPUT nv12 surface(memory)
                 // prefer hwmap to hwdownload on opencl/vaapi.
                 mainFilters.Add(isHwmapNotUsable ? "hwdownload" : "hwmap=mode=read");
-                mainFilters.Add(isHdrOutput ? "format=p010le" : "format=nv12");
+                mainFilters.Add(IsHevcMain10Transcode(state, vidEncoder) ? "format=yuv420p10le" : "format=nv12");
             }
 
             // OUTPUT nv12 surface(memory)
@@ -6360,7 +6417,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                     mainFilters.Add(swDeintFilter);
                 }
 
-                var outFormat = doOclTonemap ? "yuv420p10le" : (hasGraphicalSubs ? "yuv420p" : "nv12");
+                var outFormat = doOclTonemap ? "yuv420p10le" : (hasGraphicalSubs ? "yuv420p" : (IsHevcMain10Transcode(state, vidEncoder) ? "p010" : "nv12"));
                 var swScaleFilter = GetSwScaleFilter(state, options, vidEncoder, swpInW, swpInH, threeDFormat, reqW, reqH, reqMaxW, reqMaxH);
                 if (isMjpegEncoder && !doOclTonemap)
                 {

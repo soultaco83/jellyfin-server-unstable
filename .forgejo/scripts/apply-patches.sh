@@ -51,14 +51,23 @@ for PATCH_FILE in "${PATCH_FILES[@]}"; do
         echo "$TARGET_FILES" > "/tmp/patch_targets_${PATCH_NAME}.txt"
 
         echo "  ⚠️  Clean apply failed, attempting 3-way merge..."
-        if git apply --3way "$PATCH_FILE" 2>&1; then
-            echo "  ⚠️  Applied with 3-way merge — checking for unresolved conflicts..."
+        # Stage first: 3-way needs the index to match, and a failed try can then be undone completely
+        git add -A
+        BEFORE=$(git write-tree)
+        if git apply --3way "$PATCH_FILE" > "/tmp/patch_3way_${PATCH_NAME}.log" 2>&1; then
+            echo "  ⚠️  Applied with 3-way merge"
+            APPLIED_COUNT=$((APPLIED_COUNT + 1))
         else
-            MERGE_OUTPUT=$(git apply --3way "$PATCH_FILE" 2>&1 || true)
-            echo "$MERGE_OUTPUT" > "/tmp/patch_3way_${PATCH_NAME}.log"
-            echo "  ❌ Failed to apply (conflicts detected)"
-            FAILED_COUNT=$((FAILED_COUNT + 1))
-            echo "$PATCH_NAME|unknown|apply conflict" >> /tmp/failed_patches.txt
+            cat "/tmp/patch_3way_${PATCH_NAME}.log"
+            git read-tree --reset -u "$BEFORE"
+            if python3 .forgejo/scripts/ai-fix.py patch "$PATCH_FILE"; then
+                echo "  🤖 Rewritten by AI and applied"
+                APPLIED_COUNT=$((APPLIED_COUNT + 1))
+            else
+                echo "  ❌ Failed to apply (conflicts detected)"
+                FAILED_COUNT=$((FAILED_COUNT + 1))
+                echo "$PATCH_NAME|$(echo "$TARGET_FILES" | tr '\n' ' ')|apply conflict" >> /tmp/failed_patches.txt
+            fi
         fi
     fi
 done

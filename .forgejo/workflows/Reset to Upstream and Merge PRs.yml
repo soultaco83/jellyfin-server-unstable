@@ -32,17 +32,6 @@ env:
   # PR list is stored in .forgejo/pr-list.txt
   # Forgejo token for pushing to origin (move to a Forgejo secret named FORGEJO_TOKEN later)
   FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN || github.token }}
-  # Moved here from the Discord steps: a step's own env: is not visible to that
-  # step's if:, so `env.DISCORD_WEBHOOK != ''` there could never be true.
-  DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-  # --- AI diagnosis settings ---
-  FORGEJO_API: http://10.10.10.220:3000/api/v1
-  # provider/model as OpenCode names it; list options with: opencode models deepseek
-  AI_MODEL: deepseek/deepseek-v4.1-flash
-  #deepseek/deepseek-v4.1-flash
-  #deepseek/deepseek-v4-pro
-  # Pin the OpenCode version so a CLI update can't silently change behaviour
-  OPENCODE_VERSION: latest
 
 jobs:
   reset-and-merge:
@@ -263,6 +252,10 @@ jobs:
       - name: Merge PRs
         if: steps.reset_upstream.outputs.reset_success == 'true'
         id: merge_prs
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          AI_FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN || github.token }}
+          AI_FIX: ${{ vars.AI_FIX }}
         run: |
           if [ ! -f "prs_to_merge.txt" ]; then
             echo "All PRs are either merged upstream or closed!"
@@ -369,6 +362,13 @@ jobs:
                   fi
 
                   git branch -D "$TEMP_BRANCH"
+                # Conflicts that are only in .github (which this fork deletes) are settled without AI.
+                # The script comes from the backup, so a merged PR cannot replace it.
+                elif python3 /tmp/forgejo-backup/scripts/ai-fix.py conflicts --label "$DISPLAY_NAME" \
+                    --drop .github --cache .forgejo/ai-resolutions </dev/null && git commit --no-edit; then
+                  echo "🔧 Merged $DISPLAY_NAME ($FETCH_SOURCE) after resolving conflicts" >> merge_results.txt
+                  NEWLY_MERGED_PRS="${NEWLY_MERGED_PRS:+$NEWLY_MERGED_PRS,}$ENTRY"
+                  git branch -D "$TEMP_BRANCH"
                 else
                   echo "❌ Failed to merge $DISPLAY_NAME" >> merge_results.txt
                   git merge --abort || true
@@ -383,6 +383,7 @@ jobs:
           echo ""
           echo "Merge Summary:"
           cat merge_results.txt
+          cp merge_results.txt /tmp/   # for the Discord message
 
           # Set output for README update
           echo "newly_merged_prs=$NEWLY_MERGED_PRS" >> $GITHUB_OUTPUT
@@ -390,6 +391,10 @@ jobs:
       - name: Apply custom patches
         if: steps.reset_upstream.outputs.reset_success == 'true'
         id: apply_patches
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          AI_FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN || github.token }}
+          AI_FIX: ${{ vars.AI_FIX }}
         run: |
           echo "=== Applying Custom Patches ==="
 
@@ -941,105 +946,16 @@ jobs:
             echo "Automatically removed merged/closed PRs from the workflow file" >> $GITHUB_STEP_SUMMARY
           fi
 
-      # ================= AI DIAGNOSIS (read-only, v1) =================
-      # Runs only when an earlier step failed. The agent can read the repo and
-      # run read-only git/grep commands; it cannot edit files, push, or browse.
-      # Output is posted as a Forgejo issue so every run leaves a record.
-
-      - name: "AI: gather failure context"
-        if: failure()
-        run: |
-          # Copy everything the agent needs INTO the workspace, because the agent
-          # is blocked from reading outside it (external_directory: deny).
-          mkdir -p .ai-context
-          for f in /tmp/apply-patches.log /tmp/failed_patches.txt pr_status.txt merge_results.txt prs_to_merge.txt; do
-            [ -f "$f" ] && cp "$f" .ai-context/ || true
-          done
-          git log --oneline -15 > .ai-context/recent-commits.txt
-          git status --short > .ai-context/git-status.txt || true
-          echo "upstream/master: $(git rev-parse upstream/master 2>/dev/null)" > .ai-context/refs.txt
-
-          # Remove credentials from the checkout before the agent starts.
-          # The agent reads untrusted upstream code, so it must hold no secrets.
-          git remote set-url origin http://10.10.10.220:3000/${{ github.repository }}.git
-          # actions/checkout (persist-credentials: true) stores the token as an extraheader
-          git config --local --name-only --get-regexp 'extraheader' \
-            | xargs -r -n1 git config --local --unset-all || true
-
-          # OpenCode reads opencode.json from the project root
-          cp .forgejo/ai/opencode.json ./opencode.json
-          ls -la .ai-context
-
-      - name: "AI: install OpenCode"
-        if: failure()
-        run: |
-          npm install -g "opencode-ai@${OPENCODE_VERSION}"
-          opencode --version
-
-      - name: "AI: diagnose failure"
-        if: failure()
-        id: ai_diagnose
-        timeout-minutes: 15          # hard stop so a stuck agent can't burn tokens
-        continue-on-error: true      # a broken AI step must never hide the real failure
-        env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          # Blank every secret this step would otherwise inherit from the job env
-          FORGEJO_TOKEN: ""
-          DISCORD_WEBHOOK: ""
-        run: |
-          # --auto approves anything not explicitly denied, so the run never
-          #   hangs waiting on a prompt; opencode.json denies edits/web/unsafe bash.
-          # --model picks the provider/model (env AI_MODEL at the top of the file).
-          # --standalone runs a private server inside this step, so it gets this
-          #   step's DEEPSEEK_API_KEY (OpenCode's own CI example uses it).
-          opencode run --standalone --auto --model "$AI_MODEL" \
-            "$(cat .forgejo/ai/diagnose-prompt.md)" \
-            | tee /tmp/ai-diagnosis.md
-
-      - name: "AI: post diagnosis as Forgejo issue"
-        if: failure() && steps.ai_diagnose.outcome != 'skipped'
+      - name: Discord message
+        if: always()
         continue-on-error: true
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_API }}
+          NOTIFY_TOKEN: ${{ github.token }}
+          STATUS: ${{ job.status }}
         run: |
-          [ -s /tmp/ai-diagnosis.md ] || echo "_The AI step produced no output — check its log._" > /tmp/ai-diagnosis.md
-          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          BODY=$(printf '**Failed run:** %s\n**Model:** `%s`\n\n---\n\n%s\n' "$RUN_URL" "$AI_MODEL" "$(cat /tmp/ai-diagnosis.md)")
-
-          # jq builds the JSON so quotes/newlines in the diagnosis can't break it
-          jq -n --arg title "AI diagnosis: run #${{ github.run_number }} failed" --arg body "$BODY" \
-            '{title: $title, body: $body}' > /tmp/issue.json
-
-          RESP=$(curl -sf -X POST "$FORGEJO_API/repos/${{ github.repository }}/issues" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
-            -H "Content-Type: application/json" \
-            --data @/tmp/issue.json)
-          ISSUE_URL=$(echo "$RESP" | jq -r '.html_url')
-          echo "AI diagnosis posted: $ISSUE_URL"
-          echo "AI_ISSUE_URL=$ISSUE_URL" >> $GITHUB_ENV
-
-      - name: Send Discord notification on failure
-        if: failure() && env.DISCORD_WEBHOOK != ''
-        run: |
-          PATCH_DETAILS="${{ env.patch_failure_details }}"
-          PATCH_MSG=""
-          if [ -n "$PATCH_DETAILS" ]; then
-            PATCH_MSG="\n\n**Failed Patches:**${PATCH_DETAILS}"
-          fi
-          if [ -n "${{ env.AI_ISSUE_URL }}" ]; then
-            PATCH_MSG="${PATCH_MSG}\n\n🤖 **AI diagnosis:** ${{ env.AI_ISSUE_URL }}"
-          fi
-
-          curl -s -H "Content-Type: application/json" \
-            -d "{\"content\": \"❌ **Reset to upstream + PR merge workflow FAILED!**\nSee workflow logs for details.\nPRs attempted: ${{ github.event.inputs.pr_numbers || 'see .forgejo/pr-list.txt' }}${PATCH_MSG}\n\nLogs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
-            "$DISCORD_WEBHOOK"
-
-      - name: Send Discord notification on success
-        if: success() && env.DISCORD_WEBHOOK != ''
-        run: |
-          PATCHES_MSG=""
-          [ "${{ steps.apply_patches.outputs.patches_applied }}" = "true" ] && PATCHES_MSG="\n✨ Custom performance patches applied"
-          PR_LIST_MSG=""
-          [ -n "${{ env.PR_LIST_UPDATED }}" ] && PR_LIST_MSG="\n📝 PR list auto-updated - merged/closed PRs removed"
-
-          curl -s -H "Content-Type: application/json" \
-            -d "{\"content\": \"✅ Successfully reset to upstream/master and merged PRs!\n🔄 All .forgejo/ files preserved automatically${PATCHES_MSG}${PR_LIST_MSG}\n📋 README updated with current PR status\n🔧 PR conflict resolution: ${{ github.event.inputs.conflict_resolution_strategy || 'auto-head' }}\nSummary: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
-            "$DISCORD_WEBHOOK"
+          # Without a checkout there is no script: still say that it failed
+          [ -f .forgejo/scripts/notify.py ] || { curl -sS -H 'Content-Type: application/json' "$DISCORD_WEBHOOK" \
+            -d '{"username":"Forgejo","content":"❌ **${{ github.repository }}**: ${{ github.workflow }} failed before the code was checked out\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}>"}'; exit 0; }
+          python3 .forgejo/scripts/notify.py --status "$STATUS" \
+            --note "Reset to upstream, PRs merged and patches applied."

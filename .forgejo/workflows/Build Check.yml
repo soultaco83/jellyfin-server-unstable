@@ -12,11 +12,37 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 50   # history for the AI fixer
+          token: ${{ secrets.FORGEJO_TOKEN || github.token }}
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json   # upstream's own SDK version
 
       - name: Build
-        run: dotnet build Jellyfin.Server --configuration Release -p:DebugSymbols=false -p:DebugType=none --no-self-contained
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          AI_FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN || github.token }}
+          AI_FIX: ${{ vars.AI_FIX }}
+        run: |
+          python3 .forgejo/scripts/ai-fix.py build --patches-dir .forgejo/patches -- \
+            dotnet build Jellyfin.Server --configuration Release -p:DebugSymbols=false -p:DebugType=none --no-self-contained
+
+      - name: Push the AI fix
+        if: env.AI_FIXED == 'true'
+        run: git push origin HEAD:"${{ github.ref_name }}"
+
+      - name: Discord message
+        if: always()
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_API }}
+          NOTIFY_TOKEN: ${{ github.token }}
+          STATUS: ${{ job.status }}
+        run: |
+          # Without a checkout there is no script: still say that it failed
+          [ -f .forgejo/scripts/notify.py ] || { curl -sS -H 'Content-Type: application/json' "$DISCORD_WEBHOOK" \
+            -d '{"username":"Forgejo","content":"❌ **${{ github.repository }}**: ${{ github.workflow }} failed before the code was checked out\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}>"}'; exit 0; }
+          python3 .forgejo/scripts/notify.py --status "$STATUS"
